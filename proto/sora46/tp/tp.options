@@ -1,0 +1,4 @@
+sora46.tp.PadConfig.name max_size:24
+sora46.tp.PadConfig.bindings max_count:40
+sora46.tp.PadConfig.settings max_count:17
+sora46.tp.ErrorResponse.message max_size:48

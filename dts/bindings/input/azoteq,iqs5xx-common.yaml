@@ -61,3 +61,15 @@ properties:
     description: |
       How far a finger must move (in pixels) to not be considered stationary.
     default: 5
+
+  gesture-events:
+    type: boolean
+    description: |
+      Sora46: report taps, press-and-hold and the extra gestures (three fingers,
+      corners, edges, pinch) as gesture codes (dt-bindings/sora46/tp_gestures.h)
+      instead of mouse buttons. Needs a sora46,tp-gestures processor on the central.
+
+  gesture-families:
+    type: int
+    default: 15
+    description: "TPG_FAMILY_* bits enabled at boot (changeable at runtime)"

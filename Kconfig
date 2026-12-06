@@ -1,1 +1,22 @@
 rsource "drivers/Kconfig"
+
+# ---- Sora46 gestures (central mapper, settings sync, Studio RPC) ----
+
+config SORA46_TP_GESTURES
+    bool "Sora46 trackpad gesture mapper"
+    default y
+    depends on DT_HAS_SORA46_TP_GESTURES_ENABLED
+    depends on ZMK_POINTING
+    select ZMK_BEHAVIOR_LOCAL_IDS
+    help
+      Turns trackpad gesture codes into behavior bindings on the central,
+      saves runtime changes and sends the left pad's settings.
+
+config SORA46_TP_CONFIG_BEHAVIOR
+    bool "Sora46 tpcfg behavior"
+    default y
+    depends on DT_HAS_SORA46_BEHAVIOR_TP_CONFIG_ENABLED
+
+config SORA46_TP_STUDIO_RPC
+    bool "Sora46 trackpad custom Studio RPC (needs cormoran's custom-studio-protocol ZMK)"
+    depends on SORA46_TP_GESTURES && ZMK_STUDIO

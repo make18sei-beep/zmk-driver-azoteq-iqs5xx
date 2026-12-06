@@ -1,0 +1,59 @@
+// Sora46 trackpad gestures: custom Studio RPC ("sora46_tp").
+// Keep in sync with keymap-web/proto/sora46/tp/tp.proto.
+syntax = "proto3";
+
+package sora46.tp;
+
+message Binding {
+  uint32 behavior_id = 1; // behavior local id, 65535 = nothing
+  uint32 param1 = 2;
+  uint32 param2 = 3;
+}
+
+message GetConfigRequest { uint32 pad = 1; }
+message SetBindingRequest {
+  uint32 pad = 1;
+  uint32 gesture = 2;
+  Binding binding = 3;
+}
+message SetSettingRequest {
+  uint32 pad = 1;
+  uint32 id = 2;
+  uint32 value = 3;
+}
+message SaveRequest {}
+message DiscardRequest {}
+message ResetRequest { uint32 pad = 1; }
+
+message Request {
+  oneof request_type {
+    GetConfigRequest get_config = 1;
+    SetBindingRequest set_binding = 2;
+    SetSettingRequest set_setting = 3;
+    SaveRequest save = 4;
+    DiscardRequest discard = 5;
+    ResetRequest reset = 6;
+  }
+}
+
+message PadConfig {
+  uint32 pad = 1;
+  bool present = 2;
+  bool connected = 3;
+  string name = 4;
+  repeated Binding bindings = 5;  // index = gesture id (TPG_*)
+  repeated uint32 settings = 6;   // index = setting id (TPS_*), [0] unused
+  bool dirty = 7;
+}
+
+message Ok { bool dirty = 1; }
+
+message ErrorResponse { string message = 1; }
+
+message Response {
+  oneof response_type {
+    ErrorResponse error = 1;
+    PadConfig config = 2;
+    Ok ok = 3;
+  }
+}

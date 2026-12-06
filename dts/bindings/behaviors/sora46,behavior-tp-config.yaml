@@ -1,0 +1,7 @@
+description: |
+  Sora46: change one setting of this half's trackpad (param1 = TPS_* id, param2 = value).
+  The central uses it to send the left pad's settings. Name the node "tpcfg".
+
+compatible: "sora46,behavior-tp-config"
+
+include: two_param.yaml

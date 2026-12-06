@@ -1,0 +1,45 @@
+description: |
+  Sora46: turns trackpad gesture codes (dt-bindings/sora46/tp_gestures.h) into
+  behavior bindings, changeable at runtime from the keymap-web page.
+  Put one instance per pad in the central's input listener, before other processors.
+
+compatible: "sora46,tp-gestures"
+
+include: ip_zero_param.yaml
+
+properties:
+  pad:
+    type: int
+    required: true
+    description: "0 = the pad on this (central) half, 1 = the pad on the peripheral"
+  label:
+    type: string
+    description: "Name shown on the page"
+  codes:
+    type: array
+    description: "Gesture ids (TPG_*) that have a default binding"
+  bindings:
+    type: phandle-array
+    description: "Default binding for each gesture id in codes"
+
+  # Defaults for the peripheral pad's settings (pad = 1 only). The central
+  # sends them to the peripheral whenever it connects, so they win over the
+  # peripheral's own devicetree.
+  one-finger-tap:
+    type: boolean
+  two-finger-tap:
+    type: boolean
+  press-and-hold:
+    type: boolean
+  press-and-hold-time:
+    type: int
+    default: 250
+  scroll:
+    type: boolean
+  natural-scroll-x:
+    type: boolean
+  natural-scroll-y:
+    type: boolean
+  gesture-families:
+    type: int
+    default: 15

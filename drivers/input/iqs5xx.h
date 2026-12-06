@@ -1,4 +1,7 @@
 #include <zephyr/device.h>
+#include <zephyr/kernel.h>
+#include <dt-bindings/sora46/tp_gestures.h>
+#include <sora46/tp.h>
 
 #define IQS5XX_NUM_FINGERS 0x0011
 #define IQS5XX_REL_X 0x0012          // 2 bytes.
@@ -7,6 +10,15 @@
 #define IQS5XX_ABS_Y 0x0018          // 2 bytes.
 #define IQS5XX_TOUCH_STRENGTH 0x001A // 2 bytes.
 #define IQS5XX_TOUCH_AREA 0x001C
+
+// Per-finger blocks: 7 bytes each (abs X 2, abs Y 2, strength 2, area 1), finger 1 at 0x0016.
+#define IQS5XX_FINGER_BLOCK 7
+// Burst read for one frame: gesture events 0 (0x000D) .. finger 3 area (0x002A).
+#define IQS5XX_FRAME_START IQS5XX_GESTURE_EVENTS_0
+#define IQS5XX_FRAME_LEN (0x002A - 0x000D + 1)
+
+#define IQS5XX_X_RESOLUTION 0x066E // 2 bytes
+#define IQS5XX_Y_RESOLUTION 0x0670 // 2 bytes
 
 #define IQS5XX_BOTTOM_BETA 0x0637
 #define IQS5XX_STATIONARY_THRESH 0x0672
@@ -135,6 +147,47 @@ struct iqs5xx_config {
     // Sensitivity. configuration.
     uint8_t bottom_beta;
     uint8_t stationary_threshold;
+
+    // Sora46: report taps / holds / gestures as TPG_* key codes (see tp_gestures.h)
+    // instead of plain mouse buttons. Needs the sora46,tp-gestures processor on the central.
+    bool gesture_events;
+    // Starting values of the runtime settings (devicetree).
+    uint8_t gesture_families;
+};
+
+// Gesture engine (iqs5xx_gestures.c).
+struct iqs5xx_point {
+    int16_t x, y;
+};
+
+enum iqs5xx_gmode {
+    GMODE_IDLE,     // nothing decided yet
+    GMODE_CURSOR,   // plain cursor / scroll, no gesture this touch
+    GMODE_EDGE,     // one finger sliding along an edge
+    GMODE_THREE,    // three (or more) fingers
+    GMODE_PINCH,    // two fingers pinching
+};
+
+struct iqs5xx_gesture_state {
+    bool touching;
+    uint8_t max_fingers;
+    uint8_t last_fingers;
+    enum iqs5xx_gmode mode;
+    int64_t t_start;
+    struct iqs5xx_point start;      // first finger at touch start
+    struct iqs5xx_point last;       // first finger, previous frame
+    int32_t travel;                 // max distance of finger 1 from start
+    int8_t corner;                  // 0..3 corner of the start point, -1 = none
+    int8_t edge;                    // 0 right, 1 left, 2 bottom, 3 top, -1 = none
+    bool corner_hold_sent;
+    int32_t edge_acc;               // along-edge movement not yet turned into ticks
+    struct iqs5xx_point three_start;// centroid when three fingers appeared
+    bool three_swiped;
+    bool two_init;                  // two-finger start captured
+    int32_t two_d0;                 // finger distance when the second finger landed
+    struct iqs5xx_point two_c0;     // centroid when the second finger landed
+    int32_t pinch_base;             // finger distance at the last pinch tick
+    int64_t drop_tap_until;         // ignore the chip tap shortly after our own corner tap
 };
 
 struct iqs5xx_data {
@@ -150,4 +203,25 @@ struct iqs5xx_data {
     // Scroll accumulators.
     int16_t scroll_x_acc;
     int16_t scroll_y_acc;
+
+    // Sora46 runtime settings (TPS_* ids). Changed from the web page / central.
+    struct sora46_tp_settings settings;
+    bool reconfigure; // chip settings changed: redo the setup in the next RDY window
+    uint16_t res_x, res_y;
+    struct iqs5xx_gesture_state g;
+    struct k_work_delayable corner_hold_work;
 };
+
+// Gesture engine entry points (iqs5xx_gestures.c).
+struct iqs5xx_frame {
+    uint8_t gesture_events_0, gesture_events_1, sys_info_1, num_fingers;
+    int16_t rel_x, rel_y;
+    struct iqs5xx_point f[3];
+};
+/* Returns true when the plain cursor/scroll output of this frame must be suppressed. */
+bool iqs5xx_gestures_frame(const struct device *dev, const struct iqs5xx_frame *fr);
+void iqs5xx_gestures_init(const struct device *dev);
+/* True while the chip's press-and-hold must be ignored (touch started in a corner). */
+bool iqs5xx_gestures_block_hold(const struct device *dev);
+void iqs5xx_report_gesture(const struct device *dev, uint8_t id, int value);
+void iqs5xx_report_gesture_tick(const struct device *dev, uint8_t id);

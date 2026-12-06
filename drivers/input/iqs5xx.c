@@ -80,17 +80,39 @@ static void iqs5xx_button_release_work_handler(struct k_work *work) {
 
 static int iqs5xx_setup_device(const struct device *dev);
 
+static int iqs5xx_read_block(const struct device *dev, uint16_t reg, uint8_t *buf, size_t len) {
+    const struct iqs5xx_config *config = dev->config;
+    uint8_t reg_buf[2] = {reg >> 8, reg & 0xFF};
+
+    return i2c_write_read_dt(&config->i2c, reg_buf, sizeof(reg_buf), buf, len);
+}
+
+#define BE16(p) ((int16_t)(((uint16_t)(p)[0] << 8) | (p)[1]))
+
+static void iqs5xx_press_button(const struct device *dev, uint16_t button_code) {
+    struct iqs5xx_data *data = dev->data;
+
+    // Cancel any pending release.
+    k_work_cancel_delayable(&data->button_release_work);
+    // Press the button immediately, release after 100ms.
+    input_report_key(dev, button_code, 1, true, K_FOREVER);
+    data->buttons_pressed |= BIT(button_code - INPUT_BTN_0);
+    k_work_schedule(&data->button_release_work, K_MSEC(100));
+}
+
 static void iqs5xx_work_handler(struct k_work *work) {
     struct iqs5xx_data *data = CONTAINER_OF(work, struct iqs5xx_data, work);
     const struct device *dev = data->dev;
     const struct iqs5xx_config *config = dev->config;
-    uint8_t sys_info_0, sys_info_1, gesture_events_0, gesture_events_1, num_fingers;
+    const uint16_t *set = data->settings.v;
+    uint8_t buf[IQS5XX_FRAME_LEN];
     int ret;
 
     // The device only answers I2C inside its communication window (RDY high).
     // When there is no reset GPIO, the setup done at boot can be rejected
     // (NACK), so (re)do it here, where we know the window is open.
-    if (!data->initialized) {
+    // Also redo it when chip settings were changed at runtime.
+    if (!data->initialized || data->reconfigure) {
         ret = iqs5xx_setup_device(dev); // ends the communication window itself
         if (ret < 0) {
             LOG_WRN("Setup in RDY window failed, retrying on next RDY: %d", ret);
@@ -98,34 +120,33 @@ static void iqs5xx_work_handler(struct k_work *work) {
             return;
         }
         data->initialized = true;
-        LOG_INF("IQS5xx trackpad initialized (in RDY window)");
+        data->reconfigure = false;
+        LOG_INF("IQS5xx trackpad (re)configured (in RDY window)");
         return;
     }
 
-    // Read system info registers.
-    ret = iqs5xx_read_reg8(dev, IQS5XX_SYSTEM_INFO_0, &sys_info_0);
+    // One burst read: gesture events, system info, finger count, relative XY, fingers 1-3.
+    ret = iqs5xx_read_block(dev, IQS5XX_FRAME_START, buf, sizeof(buf));
     if (ret < 0) {
-        LOG_ERR("Failed to read system info 0: %d", ret);
+        LOG_ERR("Failed to read frame: %d", ret);
         goto end_comm;
     }
-
-    ret = iqs5xx_read_reg8(dev, IQS5XX_SYSTEM_INFO_1, &sys_info_1);
-    if (ret < 0) {
-        LOG_ERR("Failed to read system info 1: %d", ret);
-        goto end_comm;
+#define AT(reg) (&buf[(reg) - IQS5XX_FRAME_START])
+    struct iqs5xx_frame fr = {
+        .gesture_events_0 = *AT(IQS5XX_GESTURE_EVENTS_0),
+        .gesture_events_1 = *AT(IQS5XX_GESTURE_EVENTS_1),
+        .sys_info_1 = *AT(IQS5XX_SYSTEM_INFO_1),
+        .num_fingers = *AT(IQS5XX_NUM_FINGERS),
+        .rel_x = BE16(AT(IQS5XX_REL_X)),
+        .rel_y = BE16(AT(IQS5XX_REL_Y)),
+    };
+    for (int i = 0; i < 3; i++) {
+        const uint8_t *f = AT(IQS5XX_ABS_X + i * IQS5XX_FINGER_BLOCK);
+        fr.f[i].x = BE16(f);
+        fr.f[i].y = BE16(f + 2);
     }
-
-    ret = iqs5xx_read_reg8(dev, IQS5XX_GESTURE_EVENTS_0, &gesture_events_0);
-    if (ret < 0) {
-        LOG_ERR("Failed to read gesture events: %d", ret);
-        goto end_comm;
-    }
-
-    ret = iqs5xx_read_reg8(dev, IQS5XX_GESTURE_EVENTS_1, &gesture_events_1);
-    if (ret < 0) {
-        LOG_ERR("Failed to read gesture events 1: %d", ret);
-        goto end_comm;
-    }
+    uint8_t sys_info_0 = *AT(IQS5XX_SYSTEM_INFO_0);
+#undef AT
 
     // Handle reset indication.
     if (sys_info_0 & IQS5XX_SHOW_RESET) {
@@ -137,39 +158,40 @@ static void iqs5xx_work_handler(struct k_work *work) {
         goto end_comm;
     }
 
-    bool tp_movement = (sys_info_1 & IQS5XX_TP_MOVEMENT) != 0;
-    bool scroll = (gesture_events_1 & IQS5XX_SCROLL) != 0;
+    // Our own gestures (three fingers, corners, edges, pinch). May suppress cursor/scroll.
+    bool suppress = config->gesture_events ? iqs5xx_gestures_frame(dev, &fr) : false;
+
+    bool tp_movement = (fr.sys_info_1 & IQS5XX_TP_MOVEMENT) != 0;
+    bool scroll = (fr.gesture_events_1 & IQS5XX_SCROLL) != 0;
     if (!scroll) {
         // Clear accumulators if we're not actively scrolling.
         data->scroll_x_acc = 0;
         data->scroll_y_acc = 0;
     }
 
-    uint16_t button_code;
-    bool button_pressed = false;
-    if (gesture_events_0 & IQS5XX_SINGLE_TAP) {
-        button_pressed = true;
-        button_code = INPUT_BTN_0;
-    } else if (gesture_events_1 & IQS5XX_TWO_FINGER_TAP) {
-        button_pressed = true;
-        button_code = INPUT_BTN_1;
-    }
+    bool tap1 = (fr.gesture_events_0 & IQS5XX_SINGLE_TAP) != 0;
+    bool tap2 = (fr.gesture_events_1 & IQS5XX_TWO_FINGER_TAP) != 0;
+    bool hold_became_active = (fr.gesture_events_0 & IQS5XX_PRESS_AND_HOLD) && !data->active_hold;
+    bool hold_released = !(fr.gesture_events_0 & IQS5XX_PRESS_AND_HOLD) && data->active_hold;
 
-    bool hold_became_active = (gesture_events_0 & IQS5XX_PRESS_AND_HOLD) && !data->active_hold;
-    bool hold_released = !(gesture_events_0 & IQS5XX_PRESS_AND_HOLD) && data->active_hold;
-
-    int16_t rel_x, rel_y;
-    if (tp_movement || scroll) {
-        ret = iqs5xx_read_reg16(dev, IQS5XX_REL_X, (uint16_t *)&rel_x);
-        if (ret < 0) {
-            LOG_ERR("Failed to read relative X: %d", ret);
-            goto end_comm;
+    if (config->gesture_events) {
+        // Chip one-finger swipes (only when that family is on).
+        if (set[TPS_GESTURES] & TPG_FAMILY_SWIPE1) {
+            if (fr.gesture_events_0 & IQS5XX_SWIPE_LEFT) {
+                iqs5xx_report_gesture_tick(dev, TPG_SWIPE1_LEFT);
+            } else if (fr.gesture_events_0 & IQS5XX_SWIPE_RIGHT) {
+                iqs5xx_report_gesture_tick(dev, TPG_SWIPE1_RIGHT);
+            } else if (fr.gesture_events_0 & IQS5XX_SWIPE_UP) {
+                iqs5xx_report_gesture_tick(dev, TPG_SWIPE1_UP);
+            } else if (fr.gesture_events_0 & IQS5XX_SWIPE_DOWN) {
+                iqs5xx_report_gesture_tick(dev, TPG_SWIPE1_DOWN);
+            }
         }
-
-        ret = iqs5xx_read_reg16(dev, IQS5XX_REL_Y, (uint16_t *)&rel_y);
-        if (ret < 0) {
-            LOG_ERR("Failed to read relative Y: %d", ret);
-            goto end_comm;
+        if ((tap1 || tap2) && k_uptime_get() < data->g.drop_tap_until) {
+            tap1 = tap2 = false; // already reported as a corner / three-finger tap
+        }
+        if (hold_became_active && iqs5xx_gestures_block_hold(dev)) {
+            hold_became_active = false; // corner hold has priority
         }
     }
 
@@ -179,43 +201,44 @@ static void iqs5xx_work_handler(struct k_work *work) {
     // sync to ensure that the input subsystem processes things in order.
     if (hold_became_active) {
         LOG_INF("Hold became active");
-        input_report_key(dev, LEFT_BUTTON_CODE, 1, true, K_FOREVER);
+        if (config->gesture_events) {
+            iqs5xx_report_gesture(dev, TPG_HOLD1, 1);
+        } else {
+            input_report_key(dev, LEFT_BUTTON_CODE, 1, true, K_FOREVER);
+        }
         data->active_hold = true;
     } else if (hold_released) {
         LOG_INF("Hold became inactive");
-        input_report_key(dev, LEFT_BUTTON_CODE, 0, true, K_FOREVER);
+        if (config->gesture_events) {
+            iqs5xx_report_gesture(dev, TPG_HOLD1, 0);
+        } else {
+            input_report_key(dev, LEFT_BUTTON_CODE, 0, true, K_FOREVER);
+        }
         data->active_hold = false;
-    } else if (button_pressed) {
-        // Cancel any pending release.
-        k_work_cancel_delayable(&data->button_release_work);
-
-        // Press the button immediately.
-        input_report_key(dev, button_code, 1, true, K_FOREVER);
-        data->buttons_pressed |= BIT(button_code - INPUT_BTN_0);
-
-        // Schedule release after 100ms.
-        k_work_schedule(&data->button_release_work, K_MSEC(100));
-    } else if (scroll) {
-        // TODO: Expose this divisor.
-        int16_t scroll_div = 32;
+    } else if (tap1 || tap2) {
+        if (config->gesture_events) {
+            iqs5xx_report_gesture_tick(dev, tap1 ? TPG_TAP1 : TPG_TAP2);
+        } else {
+            iqs5xx_press_button(dev, tap1 ? INPUT_BTN_0 : INPUT_BTN_1);
+        }
+    } else if (scroll && !suppress) {
+        int16_t scroll_div = MAX(set[TPS_SCROLL_DIV], 1);
+        int16_t rel_x = fr.rel_x, rel_y = fr.rel_y;
 
         // Only one scrolling direction is valid at a time.
-        // End the communication right after reporting the movement.
         if (rel_x != 0) {
             // By default the x axis is already "natural".
-            if (!config->natural_scroll_x) {
+            if (!(set[TPS_NATURAL_SCROLL] & BIT(0))) {
                 rel_x *= -1;
             }
             data->scroll_x_acc += rel_x;
             if (abs(data->scroll_x_acc) >= scroll_div) {
                 input_report_rel(dev, INPUT_REL_HWHEEL, data->scroll_x_acc / scroll_div, true,
-                                K_FOREVER);
+                                 K_FOREVER);
                 data->scroll_x_acc %= scroll_div;
             }
-            goto end_comm;
-        }
-        if (rel_y != 0) {
-            if (config->natural_scroll_y) {
+        } else if (rel_y != 0) {
+            if (set[TPS_NATURAL_SCROLL] & BIT(1)) {
                 rel_y *= -1;
             }
             data->scroll_y_acc += rel_y;
@@ -224,19 +247,11 @@ static void iqs5xx_work_handler(struct k_work *work) {
                                  K_FOREVER);
                 data->scroll_y_acc %= scroll_div;
             }
-
-            goto end_comm;
         }
-    } else if (tp_movement) {
-        ret = iqs5xx_read_reg8(dev, IQS5XX_NUM_FINGERS, &num_fingers);
-        if (ret < 0) {
-            LOG_ERR("Failed to read number of fingers: %d", ret);
-            goto end_comm;
-        }
-
-        if (rel_x != 0 || rel_y != 0) {
-            input_report_rel(dev, INPUT_REL_X, rel_x, false, K_FOREVER);
-            input_report_rel(dev, INPUT_REL_Y, rel_y, true, K_FOREVER);
+    } else if (tp_movement && !scroll && !suppress) {
+        if (fr.rel_x != 0 || fr.rel_y != 0) {
+            input_report_rel(dev, INPUT_REL_X, fr.rel_x, false, K_FOREVER);
+            input_report_rel(dev, INPUT_REL_Y, fr.rel_y, true, K_FOREVER);
         }
     }
 
@@ -289,9 +304,16 @@ static int iqs5xx_setup_device(const struct device *dev) {
         return ret;
     }
 
+    struct iqs5xx_data *data = dev->data;
+    const uint16_t *set = data->settings.v;
+
     uint8_t single_finger_gestures = 0;
-    single_finger_gestures |= config->one_finger_tap ? IQS5XX_SINGLE_TAP : 0;
-    single_finger_gestures |= config->press_and_hold ? IQS5XX_PRESS_AND_HOLD : 0;
+    single_finger_gestures |= set[TPS_ONE_FINGER_TAP] ? IQS5XX_SINGLE_TAP : 0;
+    single_finger_gestures |= set[TPS_PRESS_AND_HOLD] ? IQS5XX_PRESS_AND_HOLD : 0;
+    if (config->gesture_events && (set[TPS_GESTURES] & TPG_FAMILY_SWIPE1)) {
+        single_finger_gestures |=
+            IQS5XX_SWIPE_LEFT | IQS5XX_SWIPE_RIGHT | IQS5XX_SWIPE_UP | IQS5XX_SWIPE_DOWN;
+    }
     // Configure single finger gestures.
     ret = iqs5xx_write_reg8(dev, IQS5XX_SINGLE_FINGER_GESTURES_CONF, single_finger_gestures);
     if (ret < 0) {
@@ -300,15 +322,15 @@ static int iqs5xx_setup_device(const struct device *dev) {
     }
 
     // Configure the hold time for the press and hold gesture.
-    ret = iqs5xx_write_reg16(dev, IQS5XX_HOLD_TIME, config->press_and_hold_time);
+    ret = iqs5xx_write_reg16(dev, IQS5XX_HOLD_TIME, set[TPS_HOLD_TIME]);
     if (ret < 0) {
         LOG_ERR("Failed to configure the hold time: %d", ret);
         return ret;
     }
 
     uint8_t two_finger_gestures = 0;
-    two_finger_gestures |= config->two_finger_tap ? IQS5XX_TWO_FINGER_TAP : 0;
-    two_finger_gestures |= config->scroll ? IQS5XX_SCROLL : 0;
+    two_finger_gestures |= set[TPS_TWO_FINGER_TAP] ? IQS5XX_TWO_FINGER_TAP : 0;
+    two_finger_gestures |= set[TPS_SCROLL] ? IQS5XX_SCROLL : 0;
     // Configure multi finger gestures.
     ret = iqs5xx_write_reg8(dev, IQS5XX_MULTI_FINGER_GESTURES_CONF, two_finger_gestures);
     if (ret < 0) {
@@ -325,6 +347,17 @@ static int iqs5xx_setup_device(const struct device *dev) {
     if (ret < 0) {
         LOG_ERR("Failed to configure axes: %d", ret);
         return ret;
+    }
+
+    // Resolution (for the gesture engine's corners and edges). Not fatal.
+    uint16_t rx = 0, ry = 0;
+    if (iqs5xx_read_reg16(dev, IQS5XX_X_RESOLUTION, &rx) == 0 &&
+        iqs5xx_read_reg16(dev, IQS5XX_Y_RESOLUTION, &ry) == 0 && rx > 0 && ry > 0) {
+        // Assumption: the resolution registers describe the sensor before
+        // switch-xy, so swap them to match the reported coordinates.
+        data->res_x = config->switch_xy ? ry : rx;
+        data->res_y = config->switch_xy ? rx : ry;
+        LOG_INF("Resolution %u x %u", rx, ry);
     }
 
     // Configure system settings.
@@ -355,6 +388,14 @@ static int iqs5xx_init(const struct device *dev) {
     }
 
     data->dev = dev;
+    // TPS43 defaults; replaced by the chip's own values in the setup.
+    data->res_x = 2048;
+    data->res_y = 1792;
+    sora46_tp_settings_defaults(&data->settings, config->one_finger_tap, config->two_finger_tap,
+                                config->press_and_hold, config->scroll,
+                                config->press_and_hold_time, config->natural_scroll_x,
+                                config->natural_scroll_y, config->gesture_families);
+    iqs5xx_gestures_init(dev);
     k_work_init(&data->work, iqs5xx_work_handler);
     k_work_init_delayable(&data->button_release_work, iqs5xx_button_release_work_handler);
 
@@ -440,6 +481,8 @@ static int iqs5xx_init(const struct device *dev) {
         .flip_y = DT_INST_PROP(n, flip_y),                                                         \
         .bottom_beta = DT_INST_PROP_OR(n, bottom_beta, 5),                                         \
         .stationary_threshold = DT_INST_PROP_OR(n, stationary_threshold, 5),                       \
+        .gesture_events = DT_INST_PROP(n, gesture_events),                                         \
+        .gesture_families = DT_INST_PROP_OR(n, gesture_families, 0x0f),                            \
     };                                                                                             \
     DEVICE_DT_INST_DEFINE(n, iqs5xx_init, NULL, &iqs5xx_data_##n, &iqs5xx_config_##n, POST_KERNEL, \
                           CONFIG_INPUT_INIT_PRIORITY, NULL);
