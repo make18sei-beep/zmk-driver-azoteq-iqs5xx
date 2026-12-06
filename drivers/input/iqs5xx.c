@@ -78,12 +78,29 @@ static void iqs5xx_button_release_work_handler(struct k_work *work) {
     }
 }
 
+static int iqs5xx_setup_device(const struct device *dev);
+
 static void iqs5xx_work_handler(struct k_work *work) {
     struct iqs5xx_data *data = CONTAINER_OF(work, struct iqs5xx_data, work);
     const struct device *dev = data->dev;
     const struct iqs5xx_config *config = dev->config;
     uint8_t sys_info_0, sys_info_1, gesture_events_0, gesture_events_1, num_fingers;
     int ret;
+
+    // The device only answers I2C inside its communication window (RDY high).
+    // When there is no reset GPIO, the setup done at boot can be rejected
+    // (NACK), so (re)do it here, where we know the window is open.
+    if (!data->initialized) {
+        ret = iqs5xx_setup_device(dev); // ends the communication window itself
+        if (ret < 0) {
+            LOG_WRN("Setup in RDY window failed, retrying on next RDY: %d", ret);
+            iqs5xx_end_comm_window(dev);
+            return;
+        }
+        data->initialized = true;
+        LOG_INF("IQS5xx trackpad initialized (in RDY window)");
+        return;
+    }
 
     // Read system info registers.
     ret = iqs5xx_read_reg8(dev, IQS5XX_SYSTEM_INFO_0, &sys_info_0);
@@ -115,6 +132,8 @@ static void iqs5xx_work_handler(struct k_work *work) {
         LOG_INF("Device reset detected");
         // Acknowledge reset.
         iqs5xx_write_reg8(dev, IQS5XX_SYSTEM_CONTROL_0, IQS5XX_ACK_RESET);
+        // A device reset drops our configuration: set it up again on the next RDY.
+        data->initialized = false;
         goto end_comm;
     }
 
@@ -390,8 +409,10 @@ static int iqs5xx_init(const struct device *dev) {
     // Setup device configuration.
     ret = iqs5xx_setup_device(dev);
     if (ret < 0) {
-        LOG_ERR("Failed to setup device: %d", ret);
-        return ret;
+        // Not fatal: without a reset GPIO the device may be outside its
+        // communication window here. The work handler retries on the next RDY.
+        LOG_WRN("Setup at boot failed, will retry on RDY: %d", ret);
+        return 0;
     }
 
     data->initialized = true;
