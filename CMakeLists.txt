@@ -10,6 +10,10 @@ if(CONFIG_SORA46_TP_CONFIG_BEHAVIOR)
     target_sources(app PRIVATE src/sora46/behavior_tp_config.c)
 endif()
 
+if(CONFIG_SORA46_USER_MACRO)
+    target_sources(app PRIVATE src/sora46/behavior_user_macro.c)
+endif()
+
 if(CONFIG_SORA46_TP_STUDIO_RPC)
     target_sources(app PRIVATE src/sora46/tp_rpc.c)
 

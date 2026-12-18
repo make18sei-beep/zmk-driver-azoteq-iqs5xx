@@ -17,6 +17,12 @@ config SORA46_TP_CONFIG_BEHAVIOR
     default y
     depends on DT_HAS_SORA46_BEHAVIOR_TP_CONFIG_ENABLED
 
+config SORA46_USER_MACRO
+    bool "Sora46 user macros (key sequences made in keymap-web)"
+    default y
+    depends on DT_HAS_SORA46_BEHAVIOR_USER_MACRO_ENABLED
+    select ZMK_BEHAVIOR_LOCAL_IDS
+
 config SORA46_TP_STUDIO_RPC
     bool "Sora46 trackpad custom Studio RPC (needs cormoran's custom-studio-protocol ZMK)"
     depends on SORA46_TP_GESTURES && ZMK_STUDIO

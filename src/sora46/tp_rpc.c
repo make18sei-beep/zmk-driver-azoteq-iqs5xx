@@ -14,6 +14,7 @@
 #include <zmk/studio/custom.h>
 #include <sora46/tp/tp.pb.h>
 #include <sora46/tp_store.h>
+#include <sora46/user_macro.h>
 
 LOG_MODULE_DECLARE(sora46_tp, CONFIG_ZMK_LOG_LEVEL);
 
@@ -25,6 +26,11 @@ static struct zmk_rpc_custom_subsystem_meta sora46_tp_meta = {
 ZMK_RPC_CUSTOM_SUBSYSTEM(sora46_tp, &sora46_tp_meta, sora46_tp_handle);
 ZMK_RPC_CUSTOM_SUBSYSTEM_RESPONSE_BUFFER(sora46_tp, sora46_tp_Response);
 
+static bool store_dirty(void) {
+    return sora46_tp_dirty() ||
+           (IS_ENABLED(CONFIG_SORA46_USER_MACRO) && sora46_umac_dirty());
+}
+
 static void set_error(sora46_tp_Response *resp, const char *msg, int rc) {
     resp->which_response_type = sora46_tp_Response_error_tag;
     snprintf(resp->response_type.error.message, sizeof(resp->response_type.error.message),
@@ -33,7 +39,7 @@ static void set_error(sora46_tp_Response *resp, const char *msg, int rc) {
 
 static void set_ok(sora46_tp_Response *resp) {
     resp->which_response_type = sora46_tp_Response_ok_tag;
-    resp->response_type.ok.dirty = sora46_tp_dirty();
+    resp->response_type.ok.dirty = store_dirty();
 }
 
 static int get_config(uint8_t pad, sora46_tp_Response *resp) {
@@ -41,7 +47,7 @@ static int get_config(uint8_t pad, sora46_tp_Response *resp) {
     resp->which_response_type = sora46_tp_Response_config_tag;
     c->pad = pad;
     c->present = sora46_tp_pad_present(pad);
-    c->dirty = sora46_tp_dirty();
+    c->dirty = store_dirty();
     if (!c->present) {
         return 0;
     }
@@ -66,6 +72,54 @@ static int get_config(uint8_t pad, sora46_tp_Response *resp) {
         c->settings[i] = s.v[i];
     }
     return 0;
+}
+
+static int get_macro(uint32_t slot, sora46_tp_Response *resp) {
+    static struct sora46_umac m; /* requests are handled one at a time */
+    int rc = slot < SORA46_UMAC_SLOTS ? sora46_umac_get(slot, &m) : -EINVAL;
+    if (rc < 0) {
+        return rc;
+    }
+    sora46_tp_MacroConfig *c = &resp->response_type.macro;
+    resp->which_response_type = sora46_tp_Response_macro_tag;
+    c->slot = slot;
+    c->slots = SORA46_UMAC_SLOTS;
+    c->max_steps = SORA46_UMAC_STEPS;
+    strncpy(c->name, m.name, sizeof(c->name) - 1);
+    c->wait_ms = m.wait_ms;
+    c->tap_ms = m.tap_ms;
+    c->steps_count = m.count;
+    for (int i = 0; i < m.count; i++) {
+        c->steps[i] = (sora46_tp_Binding){.behavior_id = m.steps[i].behavior_id,
+                                          .param1 = m.steps[i].param1,
+                                          .param2 = m.steps[i].param2};
+    }
+    return 0;
+}
+
+static int handle_macro(const sora46_tp_Request *req, sora46_tp_Response *resp) {
+    switch (req->which_request_type) {
+    case sora46_tp_Request_get_macro_tag:
+        return get_macro(req->request_type.get_macro.slot, resp);
+    case sora46_tp_Request_set_macro_tag: {
+        const sora46_tp_SetMacroRequest *r = &req->request_type.set_macro;
+        if (r->slot >= SORA46_UMAC_SLOTS) {
+            return -EINVAL;
+        }
+        return sora46_umac_set(r->slot, r->name, r->wait_ms, r->tap_ms, r->count);
+    }
+    case sora46_tp_Request_set_macro_step_tag: {
+        const sora46_tp_SetMacroStepRequest *r = &req->request_type.set_macro_step;
+        if (r->slot >= SORA46_UMAC_SLOTS || !r->has_step || r->step.behavior_id > UINT16_MAX) {
+            return -EINVAL;
+        }
+        struct sora46_umac_step s = {.behavior_id = r->step.behavior_id,
+                                     .param1 = r->step.param1,
+                                     .param2 = r->step.param2};
+        return sora46_umac_set_step(r->slot, r->index, &s);
+    }
+    }
+    return -ENOTSUP;
 }
 
 static bool sora46_tp_handle(const zmk_custom_CallRequest *raw, pb_callback_t *encode_response) {
@@ -102,20 +156,27 @@ static bool sora46_tp_handle(const zmk_custom_CallRequest *raw, pb_callback_t *e
     }
     case sora46_tp_Request_save_tag:
         rc = sora46_tp_save();
+        if (IS_ENABLED(CONFIG_SORA46_USER_MACRO)) {
+            int rc2 = sora46_umac_save();
+            rc = rc < 0 ? rc : rc2;
+        }
         break;
     case sora46_tp_Request_discard_tag:
         rc = sora46_tp_discard();
+        if (IS_ENABLED(CONFIG_SORA46_USER_MACRO)) {
+            sora46_umac_discard();
+        }
         break;
     case sora46_tp_Request_reset_tag:
         rc = sora46_tp_reset(req.request_type.reset.pad);
         break;
     default:
-        rc = -ENOTSUP;
+        rc = IS_ENABLED(CONFIG_SORA46_USER_MACRO) ? handle_macro(&req, resp) : -ENOTSUP;
     }
 
     if (rc < 0) {
         set_error(resp, "failed", rc);
-    } else if (req.which_request_type != sora46_tp_Request_get_config_tag) {
+    } else if (resp->which_response_type == 0) { /* not filled in by get_config / get_macro */
         set_ok(resp);
     }
     return true;

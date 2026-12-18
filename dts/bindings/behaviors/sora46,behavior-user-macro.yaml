@@ -1,0 +1,7 @@
+description: |
+  Sora46: play a key sequence made in keymap-web (param1 = slot, 0-9). The sequences are
+  stored in the keyboard and can be changed without flashing. Central half only, one node.
+
+compatible: "sora46,behavior-user-macro"
+
+include: one_param.yaml

@@ -25,6 +25,21 @@ message SaveRequest {}
 message DiscardRequest {}
 message ResetRequest { uint32 pad = 1; }
 
+// User macros (&umac <slot>). Requests are kept small: a custom request carries few bytes.
+message GetMacroRequest { uint32 slot = 1; }
+message SetMacroRequest {
+  uint32 slot = 1;
+  string name = 2;
+  uint32 wait_ms = 3;
+  uint32 tap_ms = 4;
+  uint32 count = 5; // keeps the first count steps (can only shorten)
+}
+message SetMacroStepRequest {
+  uint32 slot = 1;
+  uint32 index = 2;  // = current count: adds a step
+  Binding step = 3;  // behavior_id 65534 = only wait param1 ms
+}
+
 message Request {
   oneof request_type {
     GetConfigRequest get_config = 1;
@@ -33,6 +48,9 @@ message Request {
     SaveRequest save = 4;
     DiscardRequest discard = 5;
     ResetRequest reset = 6;
+    GetMacroRequest get_macro = 7;
+    SetMacroRequest set_macro = 8;
+    SetMacroStepRequest set_macro_step = 9;
   }
 }
 
@@ -46,6 +64,16 @@ message PadConfig {
   bool dirty = 7;
 }
 
+message MacroConfig {
+  uint32 slot = 1;
+  uint32 slots = 2;     // number of slots
+  uint32 max_steps = 3;
+  string name = 4;
+  uint32 wait_ms = 5;
+  uint32 tap_ms = 6;
+  repeated Binding steps = 7;
+}
+
 message Ok { bool dirty = 1; }
 
 message ErrorResponse { string message = 1; }
@@ -55,5 +83,6 @@ message Response {
     ErrorResponse error = 1;
     PadConfig config = 2;
     Ok ok = 3;
+    MacroConfig macro = 4;
   }
 }
