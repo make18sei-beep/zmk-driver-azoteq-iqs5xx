@@ -4,4 +4,6 @@ sora46.tp.PadConfig.settings max_count:17
 sora46.tp.SetMacroRequest.name max_size:32
 sora46.tp.MacroConfig.name max_size:32
 sora46.tp.MacroConfig.steps max_count:20
+sora46.tp.ThreadStack.name max_size:20
+sora46.tp.Diag.threads max_count:24
 sora46.tp.ErrorResponse.message max_size:48

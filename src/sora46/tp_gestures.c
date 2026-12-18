@@ -204,20 +204,64 @@ static void hold1_with_both(uint8_t p, bool pressed) {
     fire(p, TPG_HOLD1, false);
 }
 
-static void on_gesture(uint8_t p, uint8_t id, int value) {
+static void on_gesture(uint8_t p, uint8_t id, bool value) {
     k_mutex_lock(&tp_lock, K_FOREVER);
-    if (id == TPG_TOUCH) {
-        /* not bindable; kept for future use */
-    } else if (id == TPG_TAP1 && both_assigned(TPG_BOTH_TAP)) {
+    if (id == TPG_TAP1 && both_assigned(TPG_BOTH_TAP)) {
         if (value) {
             tap1_with_both(p);
         }
     } else if (id == TPG_HOLD1 && (both_assigned(TPG_BOTH_HOLD) || hold_in_both[p])) {
-        hold1_with_both(p, value != 0);
+        hold1_with_both(p, value);
     } else {
-        fire(p, id, value != 0);
+        fire(p, id, value);
     }
     k_mutex_unlock(&tp_lock);
+}
+
+/*
+ * Gestures arrive on the input thread, but behaviors must run on the system work queue
+ * like every other key of ZMK: the input thread's stack is small (a key press goes all
+ * the way down to the USB/BLE report and overflowed it, which froze the keyboard), and
+ * the HID report state is not protected against two threads.
+ */
+struct gesture_event {
+    uint8_t pad;
+    uint8_t id;
+    bool pressed;
+};
+
+K_MSGQ_DEFINE(gesture_events, sizeof(struct gesture_event), 64, 1);
+static atomic_t gesture_overflow;
+
+static void gesture_work_handler(struct k_work *work) {
+    struct gesture_event e;
+    while (k_msgq_get(&gesture_events, &e, K_NO_WAIT) == 0) {
+        on_gesture(e.pad, e.id, e.pressed);
+    }
+    if (atomic_clear(&gesture_overflow)) {
+        /* A release may have been lost: let go of everything rather than leave a key down. */
+        LOG_WRN("Gesture queue overflowed");
+        k_mutex_lock(&tp_lock, K_FOREVER);
+        for (uint8_t p = 0; p < SORA46_TP_PADS; p++) {
+            for (uint8_t id = 0; id < TPG_COUNT; id++) {
+                fire(p, id, false);
+            }
+        }
+        k_mutex_unlock(&tp_lock);
+    }
+}
+static K_WORK_DEFINE(gesture_work, gesture_work_handler);
+
+/* Never waits: the work queue may itself be waiting for room in the input queue. */
+static void queue_gesture(uint8_t pad, uint8_t id, bool pressed) {
+    if (id == TPG_TOUCH) {
+        return; /* not bindable; kept for future use */
+    }
+    struct gesture_event e = {.pad = pad, .id = id, .pressed = pressed};
+    if (k_msgq_put(&gesture_events, &e, K_NO_WAIT) != 0) {
+        atomic_set(&gesture_overflow, 1);
+    }
+    k_work_submit(&gesture_work);
 }
 
 /* ---------- input processor ---------- */
@@ -233,7 +277,7 @@ static int tpg_handle_event(const struct device *dev, struct input_event *event,
         return ZMK_INPUT_PROC_CONTINUE;
     }
     const struct tpg_config *cfg = dev->config;
-    on_gesture(cfg->pad, event->code - TPG_CODE_BASE, event->value);
+    queue_gesture(cfg->pad, event->code - TPG_CODE_BASE, event->value != 0);
     return ZMK_INPUT_PROC_STOP;
 }
 

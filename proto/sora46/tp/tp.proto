@@ -40,6 +40,9 @@ message SetMacroStepRequest {
   Binding step = 3;  // behavior_id 65534 = only wait param1 ms
 }
 
+// Free stack space of every thread since boot (to find stack overflows).
+message GetDiagRequest {}
+
 message Request {
   oneof request_type {
     GetConfigRequest get_config = 1;
@@ -51,6 +54,7 @@ message Request {
     GetMacroRequest get_macro = 7;
     SetMacroRequest set_macro = 8;
     SetMacroStepRequest set_macro_step = 9;
+    GetDiagRequest get_diag = 10;
   }
 }
 
@@ -74,6 +78,17 @@ message MacroConfig {
   repeated Binding steps = 7;
 }
 
+message ThreadStack {
+  string name = 1;
+  uint32 size = 2;
+  uint32 unused = 3; // bytes never touched since boot
+}
+
+message Diag {
+  uint32 uptime_s = 1;
+  repeated ThreadStack threads = 2;
+}
+
 message Ok { bool dirty = 1; }
 
 message ErrorResponse { string message = 1; }
@@ -84,5 +99,6 @@ message Response {
     PadConfig config = 2;
     Ok ok = 3;
     MacroConfig macro = 4;
+    Diag diag = 5;
   }
 }

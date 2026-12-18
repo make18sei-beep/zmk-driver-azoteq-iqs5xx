@@ -10,6 +10,7 @@
 #include <string.h>
 #include <pb_decode.h>
 #include <pb_encode.h>
+#include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zmk/studio/custom.h>
 #include <sora46/tp/tp.pb.h>
@@ -97,6 +98,32 @@ static int get_macro(uint32_t slot, sora46_tp_Response *resp) {
     return 0;
 }
 
+#if defined(CONFIG_THREAD_MONITOR) && defined(CONFIG_THREAD_STACK_INFO) &&                         \
+    defined(CONFIG_INIT_STACKS)
+static void add_thread(const struct k_thread *thread, void *user_data) {
+    sora46_tp_Diag *d = user_data;
+    if (d->threads_count >= ARRAY_SIZE(d->threads)) {
+        return;
+    }
+    sora46_tp_ThreadStack *t = &d->threads[d->threads_count++];
+    size_t unused = 0;
+    const char *name = k_thread_name_get((k_tid_t)thread);
+    strncpy(t->name, name ? name : "", sizeof(t->name) - 1);
+    t->size = thread->stack_info.size;
+    k_thread_stack_space_get(thread, &unused);
+    t->unused = unused;
+}
+
+static int get_diag(sora46_tp_Response *resp) {
+    resp->which_response_type = sora46_tp_Response_diag_tag;
+    resp->response_type.diag.uptime_s = k_uptime_get() / 1000;
+    k_thread_foreach_unlocked(add_thread, &resp->response_type.diag);
+    return 0;
+}
+#else
+static int get_diag(sora46_tp_Response *resp) { return -ENOTSUP; }
+#endif
+
 static int handle_macro(const sora46_tp_Request *req, sora46_tp_Response *resp) {
     switch (req->which_request_type) {
     case sora46_tp_Request_get_macro_tag:
@@ -169,6 +196,9 @@ static bool sora46_tp_handle(const zmk_custom_CallRequest *raw, pb_callback_t *e
         break;
     case sora46_tp_Request_reset_tag:
         rc = sora46_tp_reset(req.request_type.reset.pad);
+        break;
+    case sora46_tp_Request_get_diag_tag:
+        rc = get_diag(resp);
         break;
     default:
         rc = IS_ENABLED(CONFIG_SORA46_USER_MACRO) ? handle_macro(&req, resp) : -ENOTSUP;
