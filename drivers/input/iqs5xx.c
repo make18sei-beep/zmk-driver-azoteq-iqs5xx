@@ -225,6 +225,17 @@ static void iqs5xx_work_handler(struct k_work *work) {
         int16_t scroll_div = MAX(set[TPS_SCROLL_DIV], 1);
         int16_t rel_x = fr.rel_x, rel_y = fr.rel_y;
 
+        // An axis used for two-finger swipes does not scroll.
+        bool turned = set[TPS_ORIENT] & 1; // swipes use the rotated axes, the chip does not
+        if (config->gesture_events) {
+            if (set[TPS_GESTURES] & (turned ? TPG_FAMILY_SWIPE2_Y : TPG_FAMILY_SWIPE2_X)) {
+                rel_x = 0;
+            }
+            if (set[TPS_GESTURES] & (turned ? TPG_FAMILY_SWIPE2_X : TPG_FAMILY_SWIPE2_Y)) {
+                rel_y = 0;
+            }
+        }
+
         // Only one scrolling direction is valid at a time.
         if (rel_x != 0) {
             // By default the x axis is already "natural".

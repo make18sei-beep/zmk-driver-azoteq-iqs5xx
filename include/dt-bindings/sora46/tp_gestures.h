@@ -64,12 +64,21 @@
 #define TPG_BOTH_TAP 32     /* both pads tapped at about the same time */
 #define TPG_BOTH_HOLD 33    /* both pads press-and-hold at about the same time */
 
+/* Two-finger swipe, once per touch (34.. because 32 / 33 were already stored in flash) */
+#define TPG_SWIPE2_LEFT 34
+#define TPG_SWIPE2_RIGHT 35
+#define TPG_SWIPE2_UP 36
+#define TPG_SWIPE2_DOWN 37
+
 /* Gesture family bits for TPS_GESTURES */
 #define TPG_FAMILY_THREE (1 << 0)
 #define TPG_FAMILY_CORNER (1 << 1)
 #define TPG_FAMILY_EDGE (1 << 2)
 #define TPG_FAMILY_PINCH (1 << 3)
 #define TPG_FAMILY_SWIPE1 (1 << 4)
+#define TPG_FAMILY_SWIPE2_X (1 << 5) /* two fingers left / right: swipe instead of scroll */
+#define TPG_FAMILY_SWIPE2_Y (1 << 6) /* two fingers up / down: swipe instead of scroll */
+#define TPG_FAMILY_ALL 0x7f
 
 /* Runtime settings (per pad). IDs are stable: stored in flash and used by the web page. */
 #define TPS_ONE_FINGER_TAP 1   /* bool */
@@ -81,7 +90,7 @@
 #define TPS_GESTURES 7         /* TPG_FAMILY_* bits */
 #define TPS_CORNER_SIZE 8      /* % of the pad side */
 #define TPS_EDGE_SIZE 9        /* % of the pad side */
-#define TPS_SWIPE_DIST 10      /* % of the pad side for a three-finger swipe */
+#define TPS_SWIPE_DIST 10      /* % of the pad side for a two / three-finger swipe */
 #define TPS_EDGE_STEP 11       /* % of the pad side per edge-slide tick */
 #define TPS_PINCH_STEP 12      /* % of the pad side per pinch tick */
 #define TPS_CORNER_HOLD_MS 13  /* ms */

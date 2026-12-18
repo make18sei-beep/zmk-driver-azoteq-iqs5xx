@@ -166,6 +166,7 @@ enum iqs5xx_gmode {
     GMODE_EDGE,     // one finger sliding along an edge
     GMODE_THREE,    // three (or more) fingers
     GMODE_PINCH,    // two fingers pinching
+    GMODE_SWIPE2,   // two fingers swiping (instead of scrolling)
 };
 
 struct iqs5xx_gesture_state {
@@ -183,6 +184,8 @@ struct iqs5xx_gesture_state {
     int32_t edge_acc;               // along-edge movement not yet turned into ticks
     struct iqs5xx_point three_start;// centroid when three fingers appeared
     bool three_swiped;
+    bool swipe2_vertical;           // axis of the two-finger swipe
+    bool two_swiped;                // already reported in this touch
     bool two_init;                  // two-finger start captured
     int32_t two_d0;                 // finger distance when the second finger landed
     struct iqs5xx_point two_c0;     // centroid when the second finger landed

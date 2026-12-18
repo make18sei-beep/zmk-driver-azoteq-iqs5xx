@@ -74,7 +74,7 @@ bool sora46_tp_setting_clamp(uint8_t id, uint32_t value, uint16_t *out) {
         lo = 1, hi = 255;
         break;
     case TPS_GESTURES:
-        lo = 0, hi = 31;
+        lo = 0, hi = TPG_FAMILY_ALL;
         break;
     case TPS_CORNER_SIZE:
         lo = 5, hi = 40;
@@ -331,6 +331,8 @@ static void touch_end(const struct device *dev) {
             iqs5xx_report_gesture_tick(dev, TPG_TAP3);
         }
         g->drop_tap_until = now + 150;
+    } else if (g->mode == GMODE_SWIPE2) {
+        g->drop_tap_until = now + 150;
     }
 
     g->touching = false;
@@ -345,6 +347,7 @@ bool iqs5xx_gestures_frame(const struct device *dev, const struct iqs5xx_frame *
     struct iqs5xx_gesture_state *g = &data->g;
     const uint16_t *set = data->settings.v;
     uint16_t fam = set[TPS_GESTURES];
+    uint16_t swipe2 = fam & (TPG_FAMILY_SWIPE2_X | TPG_FAMILY_SWIPE2_Y);
     int n = MIN(fr->num_fingers, 3);
 
     if (n == 0) {
@@ -401,22 +404,35 @@ bool iqs5xx_gestures_frame(const struct device *dev, const struct iqs5xx_frame *
     } else if (g->mode == GMODE_THREE) {
         /* Fingers lifting one by one after a three-finger gesture: stay quiet. */
         suppress = true;
-    } else if (n == 2 && (fam & TPG_FAMILY_PINCH)) {
+    } else if (g->mode == GMODE_SWIPE2 && n < 2) {
+        /* One finger lifted first after a two-finger swipe: do not move the cursor. */
+        suppress = true;
+    } else if (n == 2 && (fam & (TPG_FAMILY_PINCH | swipe2))) {
         int32_t d = dist(p[0], p[1]);
         struct iqs5xx_point c = centroid(p, 2);
         if (!g->two_init) {
             g->two_init = true;
             g->two_d0 = d;
             g->two_c0 = c;
+            if (swipe2 && g->mode == GMODE_CURSOR) {
+                /* Fingers rarely land in the same frame: decide again from here. */
+                g->mode = GMODE_IDLE;
+            }
         }
         if (g->mode == GMODE_IDLE || g->mode == GMODE_CURSOR) {
             int32_t dd = abs(d - g->two_d0);
             int32_t dc = dist(c, g->two_c0);
             if (g->mode == GMODE_IDLE && MAX(dd, dc) >= DECIDE_DIST) {
-                if (dd > dc) {
+                bool vertical = abs(c.y - g->two_c0.y) > abs(c.x - g->two_c0.x);
+                if ((fam & TPG_FAMILY_PINCH) && dd > dc) {
                     g->mode = GMODE_PINCH;
                     g->pinch_base = g->two_d0;
-                } else {
+                } else if (dc >= DECIDE_DIST &&
+                           (swipe2 & (vertical ? TPG_FAMILY_SWIPE2_Y : TPG_FAMILY_SWIPE2_X))) {
+                    g->mode = GMODE_SWIPE2;
+                    g->swipe2_vertical = vertical;
+                    g->two_swiped = false;
+                } else if (dc >= DECIDE_DIST || (fam & TPG_FAMILY_PINCH)) {
                     g->mode = GMODE_CURSOR; /* scroll */
                 }
             }
@@ -430,6 +446,19 @@ bool iqs5xx_gestures_frame(const struct device *dev, const struct iqs5xx_frame *
             while (g->pinch_base - d >= step) {
                 iqs5xx_report_gesture_tick(dev, TPG_PINCH_IN);
                 g->pinch_base -= step;
+            }
+            suppress = true;
+        } else if (g->mode == GMODE_SWIPE2) {
+            int32_t moved = g->swipe2_vertical ? c.y - g->two_c0.y : c.x - g->two_c0.x;
+            if (!g->two_swiped && abs(moved) >= set[TPS_SWIPE_DIST] * NORM / 100) {
+                uint8_t id;
+                if (g->swipe2_vertical) {
+                    id = moved < 0 ? TPG_SWIPE2_UP : TPG_SWIPE2_DOWN;
+                } else {
+                    id = moved < 0 ? TPG_SWIPE2_LEFT : TPG_SWIPE2_RIGHT;
+                }
+                iqs5xx_report_gesture_tick(dev, id);
+                g->two_swiped = true;
             }
             suppress = true;
         } else if (g->mode == GMODE_IDLE) {
