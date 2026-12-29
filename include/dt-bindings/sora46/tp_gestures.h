@@ -51,7 +51,8 @@
 #define TPG_PINCH_IN 24
 #define TPG_PINCH_OUT 25
 
-/* One-finger quick swipe (chip). Off by default: easy to confuse with cursor moves. */
+/* One-finger swipe, once per touch. Off by default: while on, one finger on that pad
+ * no longer moves the cursor / scrolls. */
 #define TPG_SWIPE1_LEFT 26
 #define TPG_SWIPE1_RIGHT 27
 #define TPG_SWIPE1_UP 28

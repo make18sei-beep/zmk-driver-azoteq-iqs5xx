@@ -123,7 +123,6 @@ static bool is_chip_setting(uint8_t id) {
     case TPS_PRESS_AND_HOLD:
     case TPS_SCROLL:
     case TPS_HOLD_TIME:
-    case TPS_GESTURES: /* one-finger swipes are detected by the chip */
         return true;
     default:
         return false;
@@ -331,7 +330,7 @@ static void touch_end(const struct device *dev) {
             iqs5xx_report_gesture_tick(dev, TPG_TAP3);
         }
         g->drop_tap_until = now + 150;
-    } else if (g->mode == GMODE_SWIPE2) {
+    } else if (g->mode == GMODE_SWIPE2 || g->one_swiped) {
         g->drop_tap_until = now + 150;
     }
 
@@ -381,7 +380,10 @@ bool iqs5xx_gestures_frame(const struct device *dev, const struct iqs5xx_frame *
     bool suppress = false;
 
     /* Three or more fingers: swipe once per touch, or tap on release. */
-    if (n >= 3 && (fam & TPG_FAMILY_THREE)) {
+    if (g->one_swiped) {
+        /* A one-finger swipe was already sent: stay quiet until all fingers are lifted. */
+        suppress = true;
+    } else if (n >= 3 && (fam & TPG_FAMILY_THREE)) {
         if (g->mode != GMODE_THREE) {
             g->mode = GMODE_THREE;
             g->three_start = centroid(p, 3);
@@ -464,6 +466,26 @@ bool iqs5xx_gestures_frame(const struct device *dev, const struct iqs5xx_frame *
         } else if (g->mode == GMODE_IDLE) {
             suppress = true; /* tiny dead zone until decided */
         }
+    } else if (n == 1 && (fam & TPG_FAMILY_SWIPE1)) {
+        /*
+         * One-finger swipe, once per touch, starting anywhere on the pad (so it goes
+         * before edge sliding). Replaces the cursor / one-finger scroll of this pad.
+         * The mode stays IDLE, so a second finger landing later still starts a
+         * two-finger gesture. Not after other fingers were down, nor during a hold.
+         */
+        int32_t dx = p[0].x - g->start.x, dy = p[0].y - g->start.y;
+        if (g->max_fingers == 1 && !g->corner_hold_sent && !data->active_hold &&
+            MAX(abs(dx), abs(dy)) >= set[TPS_SWIPE_DIST] * NORM / 100) {
+            uint8_t id;
+            if (abs(dx) >= abs(dy)) {
+                id = dx < 0 ? TPG_SWIPE1_LEFT : TPG_SWIPE1_RIGHT;
+            } else {
+                id = dy < 0 ? TPG_SWIPE1_UP : TPG_SWIPE1_DOWN;
+            }
+            iqs5xx_report_gesture_tick(dev, id);
+            g->one_swiped = true;
+        }
+        suppress = true;
     } else if (n == 1 && g->edge >= 0 && fr->num_fingers == 1 &&
                (g->mode == GMODE_IDLE || g->mode == GMODE_EDGE)) {
         bool vertical_edge = g->edge <= 1; /* right / left edges slide up-down */

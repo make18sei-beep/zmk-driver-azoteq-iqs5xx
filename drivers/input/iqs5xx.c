@@ -158,7 +158,7 @@ static void iqs5xx_work_handler(struct k_work *work) {
         goto end_comm;
     }
 
-    // Our own gestures (three fingers, corners, edges, pinch). May suppress cursor/scroll.
+    // Our own gestures (swipes, three fingers, corners, edges, pinch). May suppress cursor/scroll.
     bool suppress = config->gesture_events ? iqs5xx_gestures_frame(dev, &fr) : false;
 
     bool tp_movement = (fr.sys_info_1 & IQS5XX_TP_MOVEMENT) != 0;
@@ -175,18 +175,6 @@ static void iqs5xx_work_handler(struct k_work *work) {
     bool hold_released = !(fr.gesture_events_0 & IQS5XX_PRESS_AND_HOLD) && data->active_hold;
 
     if (config->gesture_events) {
-        // Chip one-finger swipes (only when that family is on).
-        if (set[TPS_GESTURES] & TPG_FAMILY_SWIPE1) {
-            if (fr.gesture_events_0 & IQS5XX_SWIPE_LEFT) {
-                iqs5xx_report_gesture_tick(dev, TPG_SWIPE1_LEFT);
-            } else if (fr.gesture_events_0 & IQS5XX_SWIPE_RIGHT) {
-                iqs5xx_report_gesture_tick(dev, TPG_SWIPE1_RIGHT);
-            } else if (fr.gesture_events_0 & IQS5XX_SWIPE_UP) {
-                iqs5xx_report_gesture_tick(dev, TPG_SWIPE1_UP);
-            } else if (fr.gesture_events_0 & IQS5XX_SWIPE_DOWN) {
-                iqs5xx_report_gesture_tick(dev, TPG_SWIPE1_DOWN);
-            }
-        }
         if ((tap1 || tap2) && k_uptime_get() < data->g.drop_tap_until) {
             tap1 = tap2 = false; // already reported as a corner / three-finger tap
         }
@@ -321,10 +309,6 @@ static int iqs5xx_setup_device(const struct device *dev) {
     uint8_t single_finger_gestures = 0;
     single_finger_gestures |= set[TPS_ONE_FINGER_TAP] ? IQS5XX_SINGLE_TAP : 0;
     single_finger_gestures |= set[TPS_PRESS_AND_HOLD] ? IQS5XX_PRESS_AND_HOLD : 0;
-    if (config->gesture_events && (set[TPS_GESTURES] & TPG_FAMILY_SWIPE1)) {
-        single_finger_gestures |=
-            IQS5XX_SWIPE_LEFT | IQS5XX_SWIPE_RIGHT | IQS5XX_SWIPE_UP | IQS5XX_SWIPE_DOWN;
-    }
     // Configure single finger gestures.
     ret = iqs5xx_write_reg8(dev, IQS5XX_SINGLE_FINGER_GESTURES_CONF, single_finger_gestures);
     if (ret < 0) {

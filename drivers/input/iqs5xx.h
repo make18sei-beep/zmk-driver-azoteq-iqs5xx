@@ -184,6 +184,7 @@ struct iqs5xx_gesture_state {
     int32_t edge_acc;               // along-edge movement not yet turned into ticks
     struct iqs5xx_point three_start;// centroid when three fingers appeared
     bool three_swiped;
+    bool one_swiped;                // one-finger swipe already reported in this touch
     bool swipe2_vertical;           // axis of the two-finger swipe
     bool two_swiped;                // already reported in this touch
     bool two_init;                  // two-finger start captured
